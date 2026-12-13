@@ -88,7 +88,7 @@ class UpscaleService : Service() {
         )
         return builder()
             .setContentText(Batch.status)
-            .setSubText("$percent%")
+            .setSubText(listOf("$percent%", Batch.timeLeft).filter { it.isNotEmpty() }.joinToString(" · "))
             .setProgress(100, percent, percent == 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

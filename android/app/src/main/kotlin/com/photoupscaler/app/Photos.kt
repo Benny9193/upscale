@@ -3,6 +3,7 @@ package com.photoupscaler.app
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Environment
@@ -30,6 +31,13 @@ fun decode(context: Context, uri: Uri, maxPixels: Long, onShrunk: () -> Unit = {
     }
     return if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)
 }
+
+/** Size from the file's header, without decoding it. Null if it cannot be read. */
+fun pixelCount(context: Context, uri: Uri): Long? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, bounds) }
+    (bounds.outWidth.toLong() * bounds.outHeight).takeIf { bounds.outWidth > 0 && bounds.outHeight > 0 }
+}.getOrNull()
 
 fun displayName(context: Context, uri: Uri): String {
     val name = runCatching {

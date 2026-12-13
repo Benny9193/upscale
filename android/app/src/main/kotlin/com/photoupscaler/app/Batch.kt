@@ -34,6 +34,9 @@ object Batch {
         private set
     var running by mutableStateOf(false)
         private set
+    /** Empty until upscaling starts. */
+    var timeLeft by mutableStateOf("")
+        private set
 
     private var job: Job? = null
 
@@ -59,6 +62,7 @@ object Batch {
         if (running || queue.isEmpty()) return
         running = true
         progress = 0f
+        timeLeft = ""
         status = "Starting..."
         val intent = Intent(context, UpscaleService::class.java)
             .putExtra(UpscaleService.SCALE, scale)
@@ -90,6 +94,12 @@ object Batch {
             try {
                 status = if (accelerate && Upscaler.saved(app) == null) "Testing which chip is fastest (first time only)..." else "Loading the model..."
                 withContext(Dispatchers.Default) {
+                    // How much of the batch each photo is: its pixels, after any shrinking.
+                    val largest = MAX_OUTPUT_PIXELS / (scale * scale)
+                    val work = batch.map { (pixelCount(app, it) ?: 1_000_000L).coerceAtMost(largest).toDouble() }
+                    val total = work.sum()
+                    val estimate = TimeLeft(total)
+                    var finished = 0.0
                     Upscaler(app, accelerate).use { upscaler ->
                         usedChip = upscaler.backend.label
                         batch.forEachIndexed { index, uri ->
@@ -99,9 +109,11 @@ object Batch {
                             try {
                                 var small = false
                                 val input = decode(app, uri, MAX_OUTPUT_PIXELS / (scale * scale)) { small = true }
-                                val output = upscaler.upscale(input, scale) { done, total ->
+                                val output = upscaler.upscale(input, scale) { done, count ->
                                     ensureActive()
-                                    progress = (index + done.toFloat() / total) / batch.size
+                                    val overall = finished + work[index] * done / count
+                                    progress = (overall / total).toFloat()
+                                    timeLeft = estimate.update(overall)
                                 }
                                 input.recycle()
                                 val target = save(app, output, uri, name, scale, png)
@@ -117,8 +129,10 @@ object Batch {
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Throwable) { // includes running out of memory on one huge photo
+                                estimate.skip(work[index])
                                 failures += "$name: ${e.message ?: e.javaClass.simpleName}"
                             }
+                            finished += work[index]
                         }
                     }
                 }
@@ -135,6 +149,7 @@ object Batch {
                 status = "Could not start: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 running = false
+                timeLeft = ""
             }
         }.also { job = it }
     }

@@ -124,6 +124,7 @@ private fun Screen(model: UpscaleViewModel) {
         }
         if (model.running) {
             LinearProgressIndicator({ model.progress }, Modifier.fillMaxWidth())
+            if (model.timeLeft.isNotEmpty()) Text(model.timeLeft)
             Text("You can turn the screen off or use other apps.", style = MaterialTheme.typography.bodySmall)
         }
         Text(model.status)

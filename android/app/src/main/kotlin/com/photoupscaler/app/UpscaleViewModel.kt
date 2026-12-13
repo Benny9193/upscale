@@ -22,6 +22,7 @@ class UpscaleViewModel(app: Application) : AndroidViewModel(app) {
     val progress get() = Batch.progress
     val status get() = Batch.status
     val running get() = Batch.running
+    val timeLeft get() = Batch.timeLeft
     var selected: Result?
         get() = Batch.selected
         set(value) { Batch.selected = value }
