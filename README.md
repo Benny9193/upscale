@@ -34,6 +34,8 @@ shared from a gallery, and saves to `Pictures/PhotoUpscaler`. It requests no net
 - **Original names:** use **Browse files** instead of **Add photos** to keep a photo's file name.
 - **Speed:** with **Use graphics/AI chip** on, the first upscale times the graphics chip (WebGPU) and AI chip (NNAPI)
   against the processor, checks they produce the same picture, and remembers the fastest. Turn it off and on to retest.
+- **Long batches:** they keep running with the screen off, in another app, or after closing this one, with progress and
+  Cancel in a notification. This is why the app asks to send notifications; it works without them too.
 - **Differences from the PC version:** uses the smaller Real-ESRGAN General x4v3 model, has no face restoration or
   folder processing, and shrinks very large photos first so the result stays within 48 megapixels.
 - **Photo details:** date and camera details are copied. Android's photo picker hides original file names (and

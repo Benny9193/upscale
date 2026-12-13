@@ -1,9 +1,12 @@
 package com.photoupscaler.app
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -38,7 +41,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -81,8 +83,17 @@ private fun Screen(model: UpscaleViewModel) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { model.add(it) }
     // The file browser shows real file names; the photo picker hides them.
     val browser = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.add(it) }
-    // Keep the screen awake during a batch: a sleeping phone may stop the work.
-    LocalView.current.keepScreenOn = model.running
+    // The batch starts whether or not notifications are allowed; they only show its progress.
+    val askToNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { model.start() }
+    fun upscale() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            model.start()
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -108,10 +119,13 @@ private fun Screen(model: UpscaleViewModel) {
         }
         FilterChip(model.accelerate, { model.useAccelerator(!model.accelerate) }, { Text("Use graphics/AI chip") }, enabled = !model.running)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = model::start, enabled = !model.running && model.queue.isNotEmpty()) { Text("Upscale") }
+            Button(onClick = ::upscale, enabled = !model.running && model.queue.isNotEmpty()) { Text("Upscale") }
             if (model.running) OutlinedButton(onClick = model::cancel) { Text("Cancel") }
         }
-        if (model.running) LinearProgressIndicator({ model.progress }, Modifier.fillMaxWidth())
+        if (model.running) {
+            LinearProgressIndicator({ model.progress }, Modifier.fillMaxWidth())
+            Text("You can turn the screen off or use other apps.", style = MaterialTheme.typography.bodySmall)
+        }
         Text(model.status)
 
         model.selected?.let { result ->
