@@ -1,0 +1,13 @@
+# Downloaded tools and models (see README.md to restore)
+realesrgan/
+faces/.venv/
+faces/models/
+__pycache__/
+
+# Machine-specific
+gpu.txt
+gui-settings.json
+*.lnk
+
+# Photo output
+upscaled/
