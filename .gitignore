@@ -11,3 +11,11 @@ gui-settings.json
 
 # Photo output
 upscaled/
+
+# Android build outputs and machine-specific files
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+*.apk

@@ -23,3 +23,21 @@ Options: `-Shortcuts` (desktop and Start menu), `-Menu` (right-click and Send to
 
 Sources: [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) and
 [facefusion-assets](https://github.com/facefusion/facefusion-assets/releases) (GFPGAN 1.4, YuNet).
+
+## Android app
+
+`android/` is a phone version. It upscales 2x or 4x on the phone itself, has a before/after slider, accepts photos
+shared from a gallery, and saves to `Pictures/PhotoUpscaler`. It requests no network access.
+
+- **Install:** copy `android/PhotoUpscaler-1.0.apk` to the phone, open it, and allow installing from that source.
+  Needs Android 11 or newer on a 64-bit ARM phone.
+- **Differences from the PC version:** uses the smaller Real-ESRGAN General x4v3 model, has no face restoration or
+  folder processing, and shrinks very large photos first so the result stays within 48 megapixels.
+- **Photo details:** date and camera details are copied. Android's photo picker hides original file names (and
+  usually location), so photos added that way get numbered names; photos shared from a gallery may keep theirs.
+- **Build:** `cd android`, set `JAVA_HOME` to a JDK 21, run `.\gradlew.bat assembleRelease`
+  (add `-Pabi=x86_64` for an emulator). The APK is signed with the local debug key, for sideloading only.
+- **Model:** `android/app/src/main/assets/` holds Qualcomm's ONNX export of Real-ESRGAN General x4v3
+  (BSD-3-Clause, from [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)).
+- ONNX Runtime adds telemetry and network permission by default; the manifest removes both. Keep that in place
+  when updating the library.
