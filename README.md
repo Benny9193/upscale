@@ -9,17 +9,17 @@ Local AI photo upscaling on Windows (Real-ESRGAN, optional GFPGAN face restore).
 - **Command line:** `.\upscale.ps1 C:\Photos -Scale 2 -Format jpg` (see `Get-Help .\upscale.ps1 -Full`).
 - **Right-click / Send to:** run `install-menu.ps1`. `uninstall-menu.ps1` removes the menu and shortcuts.
 
-## Downloads (not in git)
+## Setup (fresh copy)
 
-1. **Real-ESRGAN:** extract `realesrgan-ncnn-vulkan-20220424-windows.zip` from
-   <https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0> into `realesrgan\`.
-2. **Face restore (optional):** put these in `faces\models\`, from
-   <https://github.com/facefusion/facefusion-assets/releases>:
-   - `gfpgan_1.4.onnx` (release `models-3.0.0`)
-   - `yunet_2023_mar.onnx` (release `models-3.4.0`)
-3. **Face restore Python packages** (tested with Python 3.14):
+The tools and models are not in git. This one command downloads and checks them, installs the
+Python packages and runs a test upscale:
 
-   ```powershell
-   python -m venv faces\.venv
-   faces\.venv\Scripts\python.exe -m pip install numpy opencv-python-headless onnxruntime-directml
-   ```
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```
+
+Options: `-Shortcuts` (desktop and Start menu), `-Menu` (right-click and Send to), `-NoFaces`
+(upscaling only, about 43 MB instead of about 450 MB). Face restoration needs Python 3.12 or newer.
+
+Sources: [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) and
+[facefusion-assets](https://github.com/facefusion/facefusion-assets/releases) (GFPGAN 1.4, YuNet).

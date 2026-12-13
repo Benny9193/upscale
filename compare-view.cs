@@ -32,6 +32,10 @@ public class CompareView : Control
     bool dragSplit, dragPan;
     Point last;
     readonly float ui;
+    // Each side rendered once at view size. Moving the divider then only copies these, so it stays
+    // smooth at full quality however big the photo is.
+    Bitmap beforeLayer, afterLayer;
+    double layerScale, layerCx, layerCy;
 
     public event EventHandler ViewChanged;
     public bool Loading { get; private set; }
@@ -134,6 +138,14 @@ public class CompareView : Control
         if (before != null) before.Dispose();
         if (after != null) after.Dispose();
         before = after = null;
+        DropLayers();
+    }
+
+    void DropLayers()
+    {
+        if (beforeLayer != null) beforeLayer.Dispose();
+        if (afterLayer != null) afterLayer.Dispose();
+        beforeLayer = afterLayer = null;
     }
 
     protected override void Dispose(bool disposing)
@@ -221,7 +233,19 @@ public class CompareView : Control
         base.OnMouseMove(e);
     }
 
-    protected override void OnMouseUp(MouseEventArgs e) { dragSplit = dragPan = false; base.OnMouseUp(e); }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        bool wasPanning = dragPan;
+        dragSplit = dragPan = false;
+        if (wasPanning) Invalidate();   // redraw in full quality
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        if (!Capture && dragPan) { dragPan = false; Invalidate(); }
+        base.OnMouseCaptureChanged(e);
+    }
 
     protected override void OnMouseEnter(EventArgs e)
     {
@@ -243,7 +267,7 @@ public class CompareView : Control
     }
 
     // ---------- painting ----------
-    void DrawSide(Graphics g, Pair p, Rectangle clip)
+    void DrawSide(Graphics g, Pair p, Rectangle clip, bool fast)
     {
         if (clip.Width <= 0 || clip.Height <= 0) return;
         // Both pictures occupy the same screen rectangle: the one the "after" image takes.
@@ -255,14 +279,34 @@ public class CompareView : Control
         Bitmap bmp = (w <= p.Small.Width) ? p.Small : p.Full;
         double kx = bmp.Width / w, ky = bmp.Height / h;
         g.SetClip(clip);
-        g.InterpolationMode = (bmp == p.Full && w / bmp.Width >= 3 && p == after)
-            ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBilinear;
+        g.InterpolationMode = (bmp == p.Full && w / bmp.Width >= 3 && p == after) ? InterpolationMode.NearestNeighbor
+            : (fast ? InterpolationMode.Bilinear : InterpolationMode.HighQualityBilinear);
         g.PixelOffsetMode = PixelOffsetMode.Half;
         g.DrawImage(bmp,
             new RectangleF((float)x0, (float)y0, (float)(x1 - x0), (float)(y1 - y0)),
             new RectangleF((float)((x0 - left) * kx), (float)((y0 - top) * ky), (float)((x1 - x0) * kx), (float)((y1 - y0) * ky)),
             GraphicsUnit.Pixel);
         g.ResetClip();
+    }
+
+    Bitmap RenderLayer(Pair p)
+    {
+        Bitmap layer = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppPArgb);
+        using (Graphics g = Graphics.FromImage(layer))
+        {
+            g.Clear(BackColor);
+            DrawSide(g, p, new Rectangle(Point.Empty, ClientSize), false);
+        }
+        return layer;
+    }
+
+    void EnsureLayers()
+    {
+        if (beforeLayer != null && beforeLayer.Size == ClientSize && layerScale == scale && layerCx == cx && layerCy == cy) return;
+        DropLayers();
+        beforeLayer = RenderLayer(before);
+        afterLayer = RenderLayer(after);
+        layerScale = scale; layerCx = cx; layerCy = cy;
     }
 
     void Badge(Graphics g, string text, bool rightSide)
@@ -288,8 +332,20 @@ public class CompareView : Control
             return;
         }
         int sx = SplitX;
-        DrawSide(g, before, new Rectangle(0, 0, sx, ClientSize.Height));
-        DrawSide(g, after, new Rectangle(sx, 0, ClientSize.Width - sx, ClientSize.Height));
+        Rectangle leftPart = new Rectangle(0, 0, sx, ClientSize.Height);
+        Rectangle rightPart = new Rectangle(sx, 0, ClientSize.Width - sx, ClientSize.Height);
+        if (dragPan || ClientSize.Width < 1 || ClientSize.Height < 1)
+        {
+            // Panning changes the picture every frame: draw directly, at lower quality until released.
+            DrawSide(g, before, leftPart, true);
+            DrawSide(g, after, rightPart, true);
+        }
+        else
+        {
+            EnsureLayers();
+            if (leftPart.Width > 0) g.DrawImage(beforeLayer, leftPart, leftPart, GraphicsUnit.Pixel);
+            if (rightPart.Width > 0) g.DrawImage(afterLayer, rightPart, rightPart, GraphicsUnit.Pixel);
+        }
 
         using (Pen shadow = new Pen(Color.FromArgb(140, 0, 0, 0), 4 * ui)) g.DrawLine(shadow, sx, 0, sx, ClientSize.Height);
         using (Pen line = new Pen(Color.White, 2 * ui)) g.DrawLine(line, sx, 0, sx, ClientSize.Height);
