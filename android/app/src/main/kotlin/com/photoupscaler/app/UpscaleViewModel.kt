@@ -1,6 +1,7 @@
 package com.photoupscaler.app
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
@@ -25,6 +26,9 @@ class UpscaleViewModel(app: Application) : AndroidViewModel(app) {
     val results = mutableStateListOf<Result>()
     var scale by mutableIntStateOf(2)
     var png by mutableStateOf(false)
+    private val prefs = app.getSharedPreferences(Upscaler.PREFS, Context.MODE_PRIVATE)
+    var accelerate by mutableStateOf(prefs.getBoolean("accelerate", true))
+        private set
     var progress by mutableFloatStateOf(0f)
         private set
     var status by mutableStateOf("Add photos to begin.")
@@ -34,6 +38,12 @@ class UpscaleViewModel(app: Application) : AndroidViewModel(app) {
     var selected by mutableStateOf<Result?>(null)
 
     private var job: Job? = null
+
+    fun useAccelerator(on: Boolean) {
+        accelerate = on
+        prefs.edit().putBoolean("accelerate", on).apply()
+        if (on) Upscaler.reset(getApplication())
+    }
 
     fun add(uris: List<Uri>) {
         if (running || uris.isEmpty()) return
@@ -58,16 +68,19 @@ class UpscaleViewModel(app: Application) : AndroidViewModel(app) {
         val batch = queue.toList()
         val factor = scale
         val asPng = png
+        val fast = accelerate
         job = viewModelScope.launch {
             val app = getApplication<Application>()
             var saved = 0
             var shrunk = 0
+            var usedChip = ""
             val failures = mutableListOf<String>()
             val began = SystemClock.elapsedRealtime()
             try {
-                status = "Loading the model..."
+                status = if (fast && Upscaler.saved(app) == null) "Testing which chip is fastest (first time only)..." else "Loading the model..."
                 withContext(Dispatchers.Default) {
-                    Upscaler(app).use { upscaler ->
+                    Upscaler(app, fast).use { upscaler ->
+                        usedChip = upscaler.backend.label
                         batch.forEachIndexed { index, uri ->
                             ensureActive()
                             val name = displayName(app, uri)
@@ -100,7 +113,7 @@ class UpscaleViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val seconds = (SystemClock.elapsedRealtime() - began) / 1000
                 status = buildString {
-                    append("Saved $saved photo(s) to Pictures/PhotoUpscaler in ${seconds}s.")
+                    append("Saved $saved photo(s) to Pictures/PhotoUpscaler in ${seconds}s using the $usedChip.")
                     if (shrunk > 0) append(" $shrunk large photo(s) were reduced first to fit in memory.")
                     if (failures.isNotEmpty()) append("\nFailed: ${failures.joinToString("; ")}")
                 }

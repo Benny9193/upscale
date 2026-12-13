@@ -79,6 +79,8 @@ class MainActivity : ComponentActivity() {
 private fun Screen(model: UpscaleViewModel) {
     val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { model.add(it) }
+    // The file browser shows real file names; the photo picker hides them.
+    val browser = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { model.add(it) }
     // Keep the screen awake during a batch: a sleeping phone may stop the work.
     LocalView.current.keepScreenOn = model.running
 
@@ -94,6 +96,7 @@ private fun Screen(model: UpscaleViewModel) {
                 onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 enabled = !model.running,
             ) { Text("Add photos") }
+            OutlinedButton(onClick = { browser.launch(arrayOf("image/*")) }, enabled = !model.running) { Text("Browse files") }
             OutlinedButton(onClick = model::clear, enabled = !model.running && model.queue.isNotEmpty()) { Text("Clear") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -103,6 +106,7 @@ private fun Screen(model: UpscaleViewModel) {
             FilterChip(!model.png, { model.png = false }, { Text("JPG") }, enabled = !model.running)
             FilterChip(model.png, { model.png = true }, { Text("PNG") }, enabled = !model.running)
         }
+        FilterChip(model.accelerate, { model.useAccelerator(!model.accelerate) }, { Text("Use graphics/AI chip") }, enabled = !model.running)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = model::start, enabled = !model.running && model.queue.isNotEmpty()) { Text("Upscale") }
             if (model.running) OutlinedButton(onClick = model::cancel) { Text("Cancel") }
