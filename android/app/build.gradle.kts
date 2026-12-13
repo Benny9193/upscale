@@ -34,6 +34,9 @@ android {
     }
 
     buildFeatures { compose = true }
+
+    // Store native libraries compressed: a much smaller APK to copy to a phone.
+    packaging { jniLibs { useLegacyPackaging = true } }
 }
 
 dependencies {
