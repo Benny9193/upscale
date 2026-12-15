@@ -33,7 +33,7 @@ class UpscaleViewModel(app: Application) : AndroidViewModel(app) {
         if (on) Upscaler.reset(getApplication())
     }
 
-    fun add(uris: List<Uri>) = Batch.add(uris)
+    fun add(uris: List<Uri>) = Batch.add(getApplication(), uris)
     fun clear() = Batch.clear()
     fun cancel() = Batch.cancel()
     fun start() = Batch.start(getApplication(), scale, png, accelerate)

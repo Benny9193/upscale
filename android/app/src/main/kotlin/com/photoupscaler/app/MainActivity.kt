@@ -105,9 +105,8 @@ private fun Screen(model: UpscaleViewModel) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                enabled = !model.running,
             ) { Text("Add photos") }
-            OutlinedButton(onClick = { browser.launch(arrayOf("image/*")) }, enabled = !model.running) { Text("Browse files") }
+            OutlinedButton(onClick = { browser.launch(arrayOf("image/*")) }) { Text("Browse files") }
             OutlinedButton(onClick = model::clear, enabled = !model.running && model.queue.isNotEmpty()) { Text("Clear") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -125,7 +124,7 @@ private fun Screen(model: UpscaleViewModel) {
         if (model.running) {
             LinearProgressIndicator({ model.progress }, Modifier.fillMaxWidth())
             if (model.timeLeft.isNotEmpty()) Text(model.timeLeft)
-            Text("You can turn the screen off or use other apps.", style = MaterialTheme.typography.bodySmall)
+            Text("You can add more photos, turn the screen off or use other apps.", style = MaterialTheme.typography.bodySmall)
         }
         Text(model.status)
 

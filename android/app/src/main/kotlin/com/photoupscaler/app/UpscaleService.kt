@@ -11,6 +11,7 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -21,10 +22,16 @@ class UpscaleService : Service() {
     private val scope = MainScope()
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
     private var wakeLock: PowerManager.WakeLock? = null
+    private var current: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Sent only so that the service holds access to photos added during a batch.
+        if (intent?.action == ADD) {
+            if (!Batch.running) stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent == null || intent.action == CANCEL) {
             Batch.cancel()
             if (!Batch.running) stopSelf()
@@ -39,6 +46,7 @@ class UpscaleService : Service() {
         startForeground(PROGRESS_ID, progressNotification(), type)
 
         // Without this the processor can sleep soon after the screen goes off.
+        releaseWakeLock()
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PhotoUpscaler:batch")
             .apply { acquire(6 * 60 * 60 * 1000L) }
@@ -49,12 +57,15 @@ class UpscaleService : Service() {
             intent.getBooleanExtra(PNG, false),
             intent.getBooleanExtra(ACCELERATE, true),
         )
+        current = job
         scope.launch {
             while (job.isActive) {
                 notifications.notify(PROGRESS_ID, progressNotification())
                 delay(1000)
             }
             job.join()
+            // A newer batch may have started meanwhile; it owns the service now.
+            if (current !== job) return@launch
             stopForeground(STOP_FOREGROUND_REMOVE)
             notifications.notify(DONE_ID, builder().setContentText(Batch.status).setStyle(Notification.BigTextStyle().bigText(Batch.status)).setAutoCancel(true).build())
             stopSelf()
@@ -70,8 +81,12 @@ class UpscaleService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        wakeLock?.let { if (it.isHeld) it.release() }
+        releaseWakeLock()
         super.onDestroy()
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { if (it.isHeld) it.release() }
     }
 
     private fun builder() = Notification.Builder(this, CHANNEL)
@@ -101,6 +116,7 @@ class UpscaleService : Service() {
         const val SCALE = "scale"
         const val PNG = "png"
         const val ACCELERATE = "accelerate"
+        const val ADD = "com.photoupscaler.app.ADD"
         private const val CANCEL = "com.photoupscaler.app.CANCEL"
         private const val CHANNEL = "progress"
         private const val PROGRESS_ID = 1

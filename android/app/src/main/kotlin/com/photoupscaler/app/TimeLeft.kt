@@ -8,7 +8,7 @@ import android.os.SystemClock
  *
  * Timing starts at the first finished tile, leaving out model loading and the chip test.
  */
-class TimeLeft(private val total: Double) {
+class TimeLeft {
     private var began = 0L
     private var base = 0.0
 
@@ -17,8 +17,8 @@ class TimeLeft(private val total: Double) {
         base += work
     }
 
-    /** @return text for the screen, given the work finished so far. */
-    fun update(done: Double): String {
+    /** @return text for the screen, given the work finished so far and the current [total]. */
+    fun update(done: Double, total: Double): String {
         val now = SystemClock.elapsedRealtime()
         if (began == 0L) {
             began = now

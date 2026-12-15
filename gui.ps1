@@ -10,6 +10,7 @@ $root      = $PSScriptRoot
 $upscale   = Join-Path $root 'upscale.ps1'
 $settingsF = Join-Path $root 'gui-settings.json'
 $facesOk   = Test-Path (Join-Path $root 'faces\.venv\Scripts\python.exe')
+$postOk    = $facesOk -and (Test-Path (Join-Path $root 'post\postprocess.py'))    # enhance / smoothing / texture
 $imageExt  = '.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff'
 
 # ---------- helpers ----------
@@ -24,7 +25,7 @@ function New-Ctl($type, [hashtable]$props) {
 }
 
 # ---------- settings ----------
-$cfg = @{ Scale = 4; Format = 'png'; Model = 'photo'; Faces = $false; Strength = 80; Recurse = $true; Force = $false; OutMode = 'next'; OutDir = ''; Notify = $true }
+$cfg = @{ Scale = 4; Format = 'png'; Model = 'photo'; Faces = $false; Strength = 80; Enhance = $false; EnhStrength = 50; Denoise = 100; Texture = 0; Recurse = $true; Force = $false; OutMode = 'next'; OutDir = ''; Notify = $true }
 if (Test-Path $settingsF) {
     try { $saved = Get-Content $settingsF -Raw | ConvertFrom-Json; foreach ($p in $saved.PSObject.Properties) { $cfg[$p.Name] = $p.Value } } catch { }
 }
@@ -97,6 +98,20 @@ $lblStr = New-Ctl Label @{ AutoSize = $true; Margin = (New-Object System.Windows
 $strPanel.Controls.AddRange(@($trk, $lblStr))
 Add-Row 'Face strength' $strPanel $null
 
+function New-SliderRow($label, [int]$value, $check) {
+    $p = New-Ctl FlowLayoutPanel @{ AutoSize = $true; WrapContents = $false; Margin = (New-Object System.Windows.Forms.Padding 0) }
+    $t = New-Ctl TrackBar @{ Minimum = 0; Maximum = 100; TickFrequency = 10; SmallChange = 5; LargeChange = 10; Value = [math]::Max(0, [math]::Min(100, $value)); Width = (S 200); AutoSize = $false; Height = (S 30) }
+    $l = New-Ctl Label @{ AutoSize = $true; Margin = (New-Object System.Windows.Forms.Padding 0, (S 6), 0, 0) }
+    if ($check) { $p.Controls.Add($check) }
+    $p.Controls.AddRange(@($t, $l))
+    Add-Row $label $p $null
+    @{ Track = $t; Label = $l }
+}
+$chkEnh = New-Ctl CheckBox @{ Text = 'On'; AutoSize = $true; Checked = [bool]$cfg.Enhance; Enabled = $postOk; Margin = (New-Object System.Windows.Forms.Padding 0, (S 4), (S 6), 0) }
+$rowEnh = New-SliderRow 'Enhance' ([int]$cfg.EnhStrength) $chkEnh
+$rowDen = New-SliderRow 'Smoothing' ([int]$cfg.Denoise) $null
+$rowTex = New-SliderRow 'Texture' ([int]$cfg.Texture) $null
+
 $chkRec = New-Ctl CheckBox @{ Text = 'Include subfolders'; AutoSize = $true; Checked = [bool]$cfg.Recurse }
 $chkForce = New-Ctl CheckBox @{ Text = 'Redo photos already upscaled'; AutoSize = $true; Checked = [bool]$cfg.Force }
 $flags = New-Ctl FlowLayoutPanel @{ AutoSize = $true; Margin = (New-Object System.Windows.Forms.Padding 0) }
@@ -162,12 +177,22 @@ $tip = New-Object System.Windows.Forms.ToolTip
 $tip.SetToolTip($view, "Drag the divider to compare. Mouse wheel zooms, drag to move around when zoomed, double-click switches Fit / 100%.")
 $tip.AutoPopDelay = 6000
 $tip.SetToolTip($trk, 'Lower = more natural, keeps more of the original face. Higher = sharper, more "retouched".')
+$tip.SetToolTip($chkEnh, 'Improves tone, colour and sharpness after upscaling: eases colour casts, lifts shadows, adds contrast.')
+$tip.SetToolTip($rowEnh.Track, 'How strong the enhance pass is. 50% is a normal amount.')
+$tip.SetToolTip($rowDen.Track, '100% = the AI''s full smoothing (cleanest). Lower = more natural, less "painted" grass, skin and fabric.')
+$tip.SetToolTip($rowTex.Track, 'Adds the original photo''s fine grain back on top. 0% = none.')
 $tip.SetToolTip($cScale, '2x and 3x are made by AI-upscaling 4x and shrinking smoothly.')
 $tip.SetToolTip($chkForce, 'Without this, photos that already have an upscaled copy are skipped.')
 
 # ---------- behaviour ----------
 function Update-Strength { $lblStr.Text = "$($trk.Value)%"; $on = $chkFaces.Checked -and $chkFaces.Enabled; $trk.Enabled = $on; $lblStr.Enabled = $on }
 $trk.Add_ValueChanged({ Update-Strength }); $chkFaces.Add_CheckedChanged({ Update-Strength }); Update-Strength
+function Update-Post {
+    $rowEnh.Label.Text = "$($rowEnh.Track.Value)%"; $rowDen.Label.Text = "$($rowDen.Track.Value)%"; $rowTex.Label.Text = "$($rowTex.Track.Value)%"
+    $on = $chkEnh.Checked -and $postOk; $rowEnh.Track.Enabled = $on; $rowEnh.Label.Enabled = $on
+    $rowDen.Track.Enabled = $postOk; $rowDen.Label.Enabled = $postOk; $rowTex.Track.Enabled = $postOk; $rowTex.Label.Enabled = $postOk
+}
+$chkEnh.Add_CheckedChanged({ Update-Post }); foreach ($r in $rowEnh, $rowDen, $rowTex) { $r.Track.Add_ValueChanged({ Update-Post }) }; Update-Post
 function Update-Out { $tOut.Enabled = $rDir.Checked; $bOut.Enabled = $rDir.Checked }
 $rDir.Add_CheckedChanged({ Update-Out }); Update-Out
 
@@ -251,6 +276,7 @@ function Save-Settings {
     $cfg.Format = if ($cFmt.SelectedIndex -eq 1) { 'jpg' } else { 'png' }
     $cfg.Model = if ($cModel.SelectedIndex -eq 1) { 'anime' } else { 'photo' }
     $cfg.Faces = $chkFaces.Checked; $cfg.Strength = $trk.Value
+    $cfg.Enhance = $chkEnh.Checked; $cfg.EnhStrength = $rowEnh.Track.Value; $cfg.Denoise = $rowDen.Track.Value; $cfg.Texture = $rowTex.Track.Value
     $cfg.Recurse = $chkRec.Checked; $cfg.Force = $chkForce.Checked
     $cfg.OutMode = if ($rDir.Checked) { 'dir' } else { 'next' }; $cfg.OutDir = $tOut.Text
     $cfg.Notify = $chkNotify.Checked
@@ -351,6 +377,12 @@ $bGo.Add_Click({
     $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$upscale`"", '-ListFile', "`"$listF`"", '-ResultFile', "`"$($script:resultFile)`"",
            '-Scale', $cfg.Scale, '-Format', $cfg.Format, '-Model', $cfg.Model)
     if ($cfg.Faces -and $facesOk) { $a += '-Faces'; $a += '-FaceStrength'; $a += ($cfg.Strength / 100.0).ToString([Globalization.CultureInfo]::InvariantCulture) }
+    if ($postOk) {
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        if ($cfg.Enhance) { $a += '-Enhance'; $a += '-EnhanceStrength'; $a += ($cfg.EnhStrength / 100.0).ToString($inv) }
+        if ($cfg.Denoise -lt 100) { $a += '-Denoise'; $a += ($cfg.Denoise / 100.0).ToString($inv) }
+        if ($cfg.Texture -gt 0) { $a += '-Texture'; $a += ($cfg.Texture / 100.0).ToString($inv) }
+    }
     if (-not $cfg.Recurse) { $a += '-NoRecurse' }
     if ($cfg.Force) { $a += '-Force' }
     if ($cfg.OutMode -eq 'dir') { $a += '-Output'; $a += "`"$($cfg.OutDir)`"" }

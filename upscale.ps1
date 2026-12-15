@@ -8,6 +8,8 @@
   .\upscale.ps1 C:\Photos\img.jpg -Scale 2 -Format jpg
   .\upscale.ps1 C:\Photos\old -Faces            # also restore faces (old / blurry portraits)
   .\upscale.ps1 a.png b.png -Model anime -Output D:\Upscaled
+  .\upscale.ps1 C:\Photos\game.jpg -Enhance     # also fix tone, colour and sharpness
+  .\upscale.ps1 C:\Photos\game.jpg -Denoise 0.6 -Texture 0.3   # less smoothing, some grain back
 
   Or drag files / folders onto upscale.bat, use right-click > "Upscale with AI", or Send to.
 
@@ -47,6 +49,22 @@ param(
     [ValidateRange(0.0, 1.0)]
     [double]$FaceStrength = 0.8,
 
+    # 0..1: how much of the AI's smoothing to keep. 1 = full (cleanest). Lower = more natural and
+    # less "painted": brightness detail from a lightly cleaned plain upscale is mixed back in.
+    [ValidateRange(0.0, 1.0)]
+    [double]$Denoise = 1.0,
+
+    # 0..1: add the original's fine grain back on top (brightness only, no colour noise). 0 = none.
+    [ValidateRange(0.0, 1.0)]
+    [double]$Texture = 0.0,
+
+    # Tone / colour / sharpness pass: eases colour casts, lifts shadows, adds contrast and sharpening
+    [switch]$Enhance,
+
+    # 0..1: how strong the -Enhance pass is (0.5 = normal)
+    [ValidateRange(0.0, 1.0)]
+    [double]$EnhanceStrength = 0.5,
+
     # Output folder. Default: "<source folder>\upscaled"
     [string]$Output,
 
@@ -63,7 +81,12 @@ param(
     [string]$ResultFile,
 
     # Vulkan GPU index. -1 = auto (prefers the NVIDIA GPU; detected once and saved in gpu.txt)
-    [int]$Gpu = -1
+    [int]$Gpu = -1,
+
+    # Tile size in pixels. 0 = let the tool choose. Smaller tiles (e.g. 128) use less GPU memory;
+    # images that come out blank are retried with small tiles automatically.
+    [ValidateRange(0, 2048)]
+    [int]$Tile = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,6 +97,7 @@ $exe       = Join-Path $root 'realesrgan\realesrgan-ncnn-vulkan.exe'
 $gpuFile   = Join-Path $root 'gpu.txt'
 $facePy    = Join-Path $root 'faces\.venv\Scripts\python.exe'
 $faceScript= Join-Path $root 'faces\restore_faces.py'
+$postScript= Join-Path $root 'post\postprocess.py'      # runs on the same Python as face restore
 $modelName = @{ photo = 'realesrgan-x4plus'; anime = 'realesrgan-x4plus-anime' }[$Model]
 $imageExt  = '.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff'
 
@@ -240,6 +264,31 @@ function Find-PreferredGpu {
     } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+# Brightest colour channel (0..255) of an image, sampled on a 16x16 thumbnail. -1 = unreadable.
+function Get-PeakLevel([string]$file) {
+    try { $img = [System.Drawing.Image]::FromFile($file) } catch { return -1 }
+    try {
+        $thumb = New-Object System.Drawing.Bitmap 16, 16
+        $g = [System.Drawing.Graphics]::FromImage($thumb)
+        $g.DrawImage($img, 0, 0, 16, 16); $g.Dispose()
+        $peak = 0
+        for ($y = 0; $y -lt 16; $y++) { for ($x = 0; $x -lt 16; $x++) {
+            $c = $thumb.GetPixel($x, $y)
+            $peak = [math]::Max($peak, [math]::Max($c.R, [math]::Max($c.G, $c.B)))
+        } }
+        $thumb.Dispose()
+        return $peak
+    } finally { $img.Dispose() }
+}
+
+# True when the upscale is missing, or black although its source is not (GPU dropped out mid-run).
+function Test-BadUpscale([string]$raw, [string]$staged) {
+    if (-not (Test-Path -LiteralPath $raw)) { return $true }
+    if ((Get-PeakLevel $raw) -gt 4) { return $false }
+    $srcPeak = if ($staged) { Get-PeakLevel $staged } else { -1 }
+    return ($srcPeak -lt 0 -or $srcPeak -gt 16)      # unreadable source (WebP): assume it wasn't black
+}
+
 function Invoke-Upscale {
     if ($ListFile) {
         $script:Path = @($Path) + @(Get-Content -LiteralPath $ListFile -Encoding UTF8 | Where-Object { $_.Trim() })
@@ -250,7 +299,7 @@ function Invoke-Upscale {
     if (-not (Test-Path $exe)) { throw "Real-ESRGAN not found at $exe" }
     if ($Gpu -lt 0) { $script:Gpu = Find-PreferredGpu }
     $outRoot = if ($Output) { [IO.Path]::GetFullPath($Output) } else { $null }
-    $suffix  = "_x$Scale" + $(if ($Faces) { '_faces' } else { '' })
+    $suffix  = "_x$Scale" + $(if ($Faces) { '_faces' } else { '' }) + $(if ($Enhance) { '_enhanced' } else { '' })
 
     # ---------- Collect input images ----------
     $jobs = New-Object System.Collections.Generic.List[object]
@@ -321,8 +370,32 @@ function Invoke-Upscale {
 
         $sw = [Diagnostics.Stopwatch]::StartNew()
         Write-Host ("Upscaling {0} image(s) x{1} with {2} on GPU {3}{4}..." -f $jobs.Count, $Scale, $modelName, $Gpu, $(if ($useFaces) { ' + face restore' } else { '' })) -ForegroundColor Cyan
-        & $exe -i $inDir -o $outDir -n $modelName -s 4 -g $Gpu -f png -t 0 -j 1:2:2
+        & $exe -i $inDir -o $outDir -n $modelName -s 4 -g $Gpu -f png -t $Tile -j 1:2:2
         if ($LASTEXITCODE -ne 0) { Write-Warning "Real-ESRGAN exited with code $LASTEXITCODE" }
+
+        # ---------- Catch blank / missing results; retry them once with small tiles ----------
+        $retryTile = 128
+        $bad = @(foreach ($j in $jobs) {
+            $staged = Get-ChildItem -LiteralPath $inDir -Filter "$($j.Stem).*" | Select-Object -First 1
+            if (Test-BadUpscale (Join-Path $outDir "$($j.Stem).png") $(if ($staged) { $staged.FullName })) {
+                [pscustomobject]@{ Job = $j; Staged = $staged }
+            }
+        })
+        if ($bad.Count -and ($Tile -eq 0 -or $Tile -gt $retryTile)) {
+            Write-Warning "$($bad.Count) image(s) came out blank or missing (GPU error). Retrying with ${retryTile}px tiles..."
+            $in2 = Join-Path $work 'in2'; $out2 = Join-Path $work 'out2'
+            New-Item -ItemType Directory $in2, $out2 | Out-Null
+            foreach ($b in $bad) { if ($b.Staged) { Copy-Item -LiteralPath $b.Staged.FullName -Destination $in2 } }
+            & $exe -i $in2 -o $out2 -n $modelName -s 4 -g $Gpu -f png -t $retryTile -j 1:2:2
+            foreach ($b in $bad) {
+                $redo = Join-Path $out2 "$($b.Job.Stem).png"
+                if (Test-Path $redo) { Move-Item -LiteralPath $redo -Destination (Join-Path $outDir "$($b.Job.Stem).png") -Force }
+            }
+            $bad = @($bad | Where-Object { Test-BadUpscale (Join-Path $outDir "$($_.Job.Stem).png") $(if ($_.Staged) { $_.Staged.FullName }) })
+        }
+        foreach ($b in $bad) {          # still bad: drop it so it is reported as failed, not saved as a black image
+            Remove-Item -LiteralPath (Join-Path $outDir "$($b.Job.Stem).png") -Force -ErrorAction SilentlyContinue
+        }
 
         # ---------- Face restoration ----------
         if ($useFaces) {
@@ -335,6 +408,26 @@ function Invoke-Upscale {
             [IO.File]::WriteAllLines($listPath, [string[]]$lines, (New-Object System.Text.UTF8Encoding $false))
             & $facePy $faceScript --list $listPath --strength $FaceStrength.ToString([Globalization.CultureInfo]::InvariantCulture)
             if ($LASTEXITCODE -ne 0) { Write-Warning "Face restore exited with code $LASTEXITCODE; keeping plain upscales." }
+        }
+
+        # ---------- Finishing pass: denoise strength, texture, enhance ----------
+        $enh = if ($Enhance) { $EnhanceStrength } else { 0.0 }
+        if ($Denoise -lt 1 -or $Texture -gt 0 -or $enh -gt 0) {
+            if ((Test-Path $facePy) -and (Test-Path $postScript)) {
+                $lines = foreach ($j in $jobs) {
+                    $raw = Join-Path $outDir "$($j.Stem).png"
+                    $staged = Get-ChildItem -LiteralPath $inDir -Filter "$($j.Stem).*" | Select-Object -First 1
+                    if ((Test-Path $raw) -and $staged) { "$($staged.FullName)`t$raw" }
+                }
+                if ($lines) {
+                    Write-Host 'Finishing (denoise / texture / enhance)...' -ForegroundColor Cyan
+                    $listPath = Join-Path $work 'post.tsv'
+                    [IO.File]::WriteAllLines($listPath, [string[]]@($lines), (New-Object System.Text.UTF8Encoding $false))
+                    $inv = [Globalization.CultureInfo]::InvariantCulture
+                    & $facePy $postScript --list $listPath --denoise $Denoise.ToString($inv) --texture $Texture.ToString($inv) --enhance $enh.ToString($inv)
+                    if ($LASTEXITCODE -ne 0) { Write-Warning 'Finishing pass failed for some images; those keep the plain upscale.' }
+                }
+            } else { Write-Warning "Denoise / texture / enhance need the Python tools (missing $facePy); saving plain upscales. Run setup.ps1 to install them." }
         }
 
         # ---------- Resize / convert, copy photo details, move to final location ----------

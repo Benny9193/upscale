@@ -13,6 +13,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.EnumSet
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 
 /** Where the model can run. WebGPU drives the graphics chip; NNAPI hands work to the phone's AI chip. */
@@ -23,14 +24,17 @@ enum class Backend(val label: String) { GPU("graphics chip"), NPU("AI chip"), CP
  *
  * With [accelerate], the graphics and AI chips are timed against the processor on a test tile,
  * and the fastest one that gives the same picture is used.
+ *
+ * [checkpoint] is called between the slow steps of setting up; throw from it to give up.
  */
-class Upscaler(context: Context, accelerate: Boolean) : AutoCloseable {
+class Upscaler(context: Context, accelerate: Boolean, private val checkpoint: () -> Unit = {}) : AutoCloseable {
     private val env = OrtEnvironment.getEnvironment()
     private val session: OrtSession
     var backend = Backend.CPU
         private set
 
     init {
+        checkpoint()
         env.setTelemetry(false)
         // The model keeps its weights in a second file, so both must exist on disk side by side.
         val dir = File(context.filesDir, "model").apply { mkdirs() }
@@ -60,37 +64,49 @@ class Upscaler(context: Context, accelerate: Boolean) : AutoCloseable {
     private fun pickFastest(context: Context, path: String): OrtSession {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         var best = open(path, Backend.CPU)
-        val (reference, cpuTime) = measure(best)
-        var bestTime = cpuTime
-        Log.i(TAG, "CPU: ${cpuTime / 1_000_000} ms per tile")
-        for (candidate in listOf(Backend.GPU, Backend.NPU)) {
-            val flag = "$FAILED$candidate"
-            if (prefs.getBoolean(flag, false)) continue
-            // Saved before trying: if a faulty driver crashes the app, it is skipped next time.
-            prefs.edit().putBoolean(flag, true).commit()
-            var trial: OrtSession? = null
-            try {
-                trial = open(path, candidate)
-                val (output, time) = measure(trial)
-                val same = matches(reference, output)
-                Log.i(TAG, "$candidate: ${time / 1_000_000} ms per tile, output matches: $same")
-                // Only worth switching for a clear gain.
-                if (same && time < bestTime && time < cpuTime * 0.8) {
-                    best.close()
-                    best = trial
-                    trial = null
-                    bestTime = time
-                    backend = candidate
+        var chosen = false
+        try {
+            val (reference, cpuTime) = measure(best)
+            var bestTime = cpuTime
+            Log.i(TAG, "CPU: ${cpuTime / 1_000_000} ms per tile")
+            for (candidate in listOf(Backend.GPU, Backend.NPU)) {
+                val flag = "$FAILED$candidate"
+                if (prefs.getBoolean(flag, false)) continue
+                checkpoint()
+                testing = flag
+                // Saved before trying: if a faulty driver crashes the app, it is skipped next time.
+                prefs.edit().putBoolean(flag, true).commit()
+                var trial: OrtSession? = null
+                try {
+                    trial = open(path, candidate)
+                    val (output, time) = measure(trial)
+                    val same = matches(reference, output)
+                    Log.i(TAG, "$candidate: ${time / 1_000_000} ms per tile, output matches: $same")
+                    // Only worth switching for a clear gain.
+                    if (same && time < bestTime && time < cpuTime * 0.8) {
+                        best.close()
+                        best = trial
+                        trial = null
+                        bestTime = time
+                        backend = candidate
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.i(TAG, "$candidate not available: ${e.message}")
+                } finally {
+                    trial?.close()
+                    prefs.edit().remove(flag).commit()
+                    testing = null
                 }
-            } catch (e: Exception) {
-                Log.i(TAG, "$candidate not available: ${e.message}")
-            } finally {
-                trial?.close()
-                prefs.edit().remove(flag).commit()
             }
+            checkpoint()
+            prefs.edit().putString(FASTEST, "${installTime(context)}:$backend").apply()
+            chosen = true
+            return best
+        } finally {
+            if (!chosen) best.close()
         }
-        prefs.edit().putString(FASTEST, "${installTime(context)}:$backend").apply()
-        return best
     }
 
     /** Output and time for a fixed test tile, ignoring a first run that includes one-off setup. */
@@ -98,9 +114,14 @@ class Upscaler(context: Context, accelerate: Boolean) : AutoCloseable {
         val input = tileBuffer()
         for (i in 0 until input.capacity()) input.put(i, ((i % TILE) + (i / TILE % TILE) * 3) % 97 / 96f)
         val output = FloatArray(3 * OUT * OUT)
+        checkpoint()
         run(candidate, input, output)
+        checkpoint()
         val began = SystemClock.elapsedRealtimeNanos()
-        repeat(2) { run(candidate, input, output) }
+        repeat(2) {
+            run(candidate, input, output)
+            checkpoint()
+        }
         return output to (SystemClock.elapsedRealtimeNanos() - began) / 2
     }
 
@@ -192,6 +213,14 @@ class Upscaler(context: Context, accelerate: Boolean) : AutoCloseable {
         const val FAILED = "failed_"
 
         private const val FASTEST = "fastest"
+
+        /** The "failed" entry of the chip being tried right now. */
+        @Volatile private var testing: String? = null
+
+        /** Call when giving up on a test: an unfinished one must not count against the chip. */
+        fun abandonTest(context: Context) {
+            testing?.let { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(it).apply() }
+        }
 
         private fun installTime(context: Context) =
             context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
